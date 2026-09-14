@@ -1,37 +1,57 @@
-# Deployment
+# 🌐 Deployment Guide
 
-## Path A: Render (or any host running a persistent Node process)
+This guide covers deploying **Job Mail & WhatsApp Automation** across cloud environments.
 
-1. Push this repo to your Git host. `.env`, `profile.json`, and `resume/resume.pdf` stay out automatically via `.gitignore`.
-2. On Render: create a new **Web Service** from this repo — build command `npm install`, start command `npm start`.
-3. Set `GROQ_API_KEY`, `EMAIL_USER`, `EMAIL_APP_PASSWORD` as environment variables in Render's dashboard (everything else is optional — see [Environment Variables](Environment-Variables)).
-4. Get your resume PDF (and `profile.json`, if used) onto the instance. Since `.gitignore` keeps them out of git by design, upload them via Render's dashboard/shell, a build step, or a deploy-only copy outside `.gitignore`.
+---
 
-Railway, Fly.io, and a plain VPS work the same way — anything that keeps one Node process alive continuously.
+## 🚀 Deployment Options
 
-## Path B: Vercel
+| Platform | Recommended For | Runtime Path | Persistent State |
+|---|---|:---:|:---:|
+| **Render / Railway / Fly.io** | Full server with queue | Path A | Supported with persistent disk |
+| **Vercel** | Serverless web dashboard | Path B | Ephemeral (Stateless streaming) |
+| **Self-Hosted VPS (Ubuntu)** | Complete email + WhatsApp | Path A + Microservice | Native local filesystem |
 
-1. Push this repo to your Git host.
-2. Import the repo as a new Vercel project. `vercel.json` already configures `api/send-outreach.js`'s function settings (`maxDuration: 60`) — no extra framework config needed.
-3. Set `GROQ_API_KEY`, `EMAIL_USER`, `EMAIL_APP_PASSWORD` as environment variables in the Vercel dashboard. Optionally set `POST_SEND_COOLDOWN_MS` if you want a different send-pacing gap than the 45s default.
-4. Resume and profile: since `resume/resume.pdf` / `profile.json` are gitignored by design, commit a deploy-only copy outside `.gitignore`, or point `RESUME_PATH` / `PROFILE_PATH` at a location your build includes.
+---
 
-No Redis, KV, or other storage add-on is required for this path.
+## 📦 1. Deploying to Render (Path A)
 
-## Before you deploy either path: check your git history
+1. Fork or push your repository to GitHub.
+2. Go to [Render Dashboard](https://dashboard.render.com) and click **New + > Web Service**.
+3. Connect your repository and select:
+   - **Environment**: `Node`
+   - **Build Command**: `npm install`
+   - **Start Command**: `npm start`
+4. Configure Environment Variables in Render:
+   - `PORT`: `3000`
+   - `NODE_ENV`: `production`
+   - `GROQ_API_KEY`: `gsk_...`
+   - `GMAIL_USER`: `you@gmail.com`
+   - `GMAIL_APP_PASS`: `your 16-char app pass`
+   - `DRY_RUN`: `false`
+5. *(Optional)* Add a Persistent Disk mounted at `/data` to retain queue history across redeploys.
 
-If this repo predates the `.gitignore` fix in v1.1.0, run:
+---
 
-```bash
-git log --all --full-history -- profile.json resume/resume.pdf .env
-```
+## ⚡ 2. Deploying to Vercel (Path B)
 
-If any of these show up, they were committed at some point. Adding `.gitignore` afterward does **not** remove them from history — you'd need to scrub it (`git filter-repo` or BFG) and rotate any credentials that were ever in a committed `.env` before you push this publicly.
+1. Import the repository into [Vercel](https://vercel.com).
+2. The project contains `vercel.json` configured to map:
+   - Static frontend: `public/`
+   - Serverless API route: `api/send-outreach.js`
+3. Add your environment variables in Vercel Project Settings:
+   - `GROQ_API_KEY`
+   - `GMAIL_USER`
+   - `GMAIL_APP_PASS`
+   - `DRY_RUN`
+4. Deploy. Submissions will stream real-time NDJSON progress updates directly to the web UI.
 
-## Known Deployment Gotchas
+---
 
-- **Cloud providers often block outbound SMTP.** Render, Railway, and other free-tier PaaS hosts frequently throttle or block ports 465/587 by default. If Gmail SMTP isn't reachable from your host, an HTTP-based email API (SendGrid, Brevo, Resend) is the usual fallback — you'd need to swap `services/emailService.js`'s transport.
-- **Gmail's sending limits apply** — roughly 500/day on a free account. Fine for personal outreach volume, not built for bulk sending.
-- **The SMTP transporter is intentionally unpooled.** Don't add `pool: true` to the Nodemailer transport without also handling stale-connection detection — see the comment in `services/emailService.js`.
+## 💬 3. Deploying WhatsApp Microservice
 
-See [Troubleshooting & FAQ](Troubleshooting-and-FAQ) for more.
+Because WhatsApp Web protocols require a persistent WebSocket connection, the WhatsApp microservice **cannot run on serverless platforms like Vercel**.
+
+Recommended hosting:
+- Run locally on your development machine when conducting outreach sessions.
+- Or host on a **Railway / Render / VPS** service with persistent volume storage for `WHATSAPP_SESSION_DIR`.

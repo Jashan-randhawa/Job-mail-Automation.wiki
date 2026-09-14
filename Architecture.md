@@ -1,70 +1,75 @@
-# Architecture
+# 🏗️ System Architecture
 
-## Request Lifecycle
+Job Mail & WhatsApp Automation is engineered with a modular, dual-runtime architecture.
+
+---
+
+## ⚖️ Dual Runtime Model
+
+The application can execute in two distinct operational modes:
 
 ```
-┌──────────────┐    ┌───────────────┐    ┌───────────────┐    ┌──────────────┐    ┌────────────┐
-│ 1. Paste post │ →  │ 2. Extract    │ →  │ 3. LLM drafts │ →  │ 4. Safety    │ →  │ 5. Send +  │
-│   + email     │    │   email addr  │    │   the email   │    │   gate       │    │   attach   │
-│  (optional)   │    │  (if omitted) │    │  (Groq LLM)   │    │              │    │   resume   │
-└──────────────┘    └───────────────┘    └───────────────┘    └──────────────┘    └────────────┘
+                          +------------------------------------------+
+                          |        Incoming Outreach Request         |
+                          +------------------------------------------+
+                                               |
+                                               v
+                        +----------------------------------------------+
+                        |           Dual Runtime Decision              |
+                        +----------------------------------------------+
+                                       /                \
+                                      /                  \
+                                     v                    v
+                  +-----------------------+     +-------------------------+
+                  |  Path A: server.js    |     | Path B: send-outreach.js|
+                  |  (Persistent Express) |     | (Serverless Vercel)     |
+                  +-----------------------+     +-------------------------+
+                  | - In-memory Job Queue |     | - 100% Stateless        |
+                  | - Atomic JSON Store   |     | - Real-time NDJSON Stream|
+                  | - Batching & Jitter   |     | - Warm Instance Cooldown|
+                  | - Pollable Job State  |     | - Auto-terminating      |
+                  +-----------------------+     +-------------------------+
 ```
 
-1. **Paste a post.** If the pasted text contains a contact email — plain (`hr@acme.com`) or de-obfuscated (`hr [at] acme [dot] com`) — the **Recipient** field auto-fills client-side. A manually entered address always wins over auto-detection, both in the browser and again server-side as a fallback if the field is left blank.
-2. **Draft.** An LLM (via Groq's OpenAI-compatible API, default model `openai/gpt-oss-20b`) extracts the concept behind the post, classifies the role type, and writes a subject + body using only the matching fact block(s) from your profile.
-3. **Safety gate.** The draft is rejected if it's empty, missing a subject, suspiciously short, contains leftover placeholder text (like `[Company]`), or is flagged for an eligibility mismatch.
-4. **Send.** If it passes, the email goes out via Gmail SMTP with your resume attached, as HTML with a plain-text fallback.
-5. **Track.** How this works depends on which deployment path you're running — see below.
+### Path A: Express Persistent Server (`server.js`)
+- **Queue State Machine**: Incoming requests enter an in-memory job queue with states: `queued` $	o$ `drafting` $	o$ `drafted` $	o$ `sending` $	o$ `sent` / `failed`.
+- **Atomic Persistence**: Queue state is atomically committed to disk via temporary file creation and POSIX rename in `persistence/store.js`. If the server crashes or restarts, pending jobs resume automatically.
+- **Human-like Pacing**: Processes dispatches in batches of `BATCH_SIZE` separated by `BATCH_DELAY_MS`, with randomized inter-message jitter (`MIN_ITEM_DELAY_MS` to `MAX_ITEM_DELAY_MS`).
 
-## Two Independent Implementations
+### Path B: Serverless Vercel Function (`api/send-outreach.js`)
+- **Stateless Execution**: Runs as an ephemeral serverless function.
+- **NDJSON Streaming**: Streams live status events (`{"step":"extracting"}`, `{"step":"drafting"}`, etc.) over HTTP chunked transfer encoding directly to the web dashboard.
+- **Instance Cooldown**: Enforces `POST_SEND_COOLDOWN_MS` to prevent burst abuse on warm serverless instances.
 
-This repo ships **two backends** sharing `config/`, `services/`, and the frontend under `public/`. They are **not interchangeable** — pick one per environment.
+---
 
-### Path A — `server.js` (persistent server)
+## 🔍 Core Pipeline Subsystems
 
-For Render, Railway, Fly.io, a VPS, or local `npm start`.
+### 1. Contact Extraction (`services/emailExtractor.js`)
+Ingests arbitrary raw text from job boards and executes multi-pattern regex extraction:
+- Standard email pattern matching.
+- Obfuscated syntax decoding: `name [at] domain [dot] com`, `name (at) domain . com`.
+- Whitespace collapsed token extraction.
+- International E.164 phone number extraction for WhatsApp channels.
 
-- A single Express app holds an **in-memory FIFO job queue**, a **batching layer**, and a background worker (single-worker pacing loop — jobs draft and send one at a time, not concurrently), all driven by a `setInterval` sweep.
-- Jobs move through explicit states:
-  `queued → processing → drafting → waiting → sending → sent`
-  (terminal failures: `draft_failed`, `send_failed`, `send_unknown`, `rejected`)
-- **Jobs send in batches, not one at a time.** New jobs assemble into a batch of `BATCH_SIZE` (default 3). Once full — or after `ORPHAN_BATCH_TIMEOUT_MS` (default 2h) without filling — it locks and becomes eligible `BATCH_DELAY_MS` later (default 45 min). Only one batch processes at a time, in arrival order. Within a processing batch, sends are still individually paced: `MIN_SEND_INTERVAL_MS` (default 45s) plus random jitter (`SEND_JITTER_MAX_MS`, default 20s) between sends.
-- The frontend polls `GET /api/status/:jobId` every 3s per job for live position/ETA/status. `GET /api/jobs` gives worker state + a batch summary.
-- **Persistence**: queue/batch state is written to a JSON file (`QUEUE_PERSIST_PATH`, default `data/queue-state.json`) after every state change, debounced (`QUEUE_PERSIST_DEBOUNCE_MS`, default 250ms). On startup, any batch that matured while the process was down is evaluated immediately.
-- **Self-healing**: an independent stale-job sweep (`STALE_SWEEP_INTERVAL_MS`, default 15s) recovers anything stuck past its processing timeout.
+### 2. Intelligence & Drafting Engine (`services/cerebrasService.js`)
+- Queries Groq LLM API with customized prompt constraints.
+- Categorizes the position into one of 4 domain verticals: **Technical**, **Sales & Business Development**, **Customer Support**, or **General Hybrid**.
+- Injects verified facts from candidate `profile.json` matching that domain.
+- Generates subject line, personalized hook, metric-backed proof paragraph, logistics availability, and call to action.
 
-### Path B — `api/send-outreach.js` (Vercel serverless)
+### 3. Pre-Send Safety Gate (`services/draftSafety.js`)
+Every draft must pass 4 verification tests before any outbound socket handshake:
+1. **Placeholder Rejection**: Detects un-interpolated brackets like `[Company]`, `[Hiring Manager]`, `[Role]`.
+2. **Length Boundaries**: Verifies body length is between 250 and 2,500 characters.
+3. **Subject Validation**: Ensures subject line is present and under 120 characters.
+4. **Eligibility Guardrails**: Checks if the job post requires non-negotiable citizenship, clearance, or local certifications not present in the candidate profile.
 
-For Vercel, using the function under `api/`.
+---
 
-- **No queue, no database.** Every request to `POST /api/send-outreach` drafts *and* sends its own email, start to finish, inside that one function invocation.
-- The response is **streamed, newline-delimited JSON**: the client reads a line per phase as it happens — `queued → drafting → drafted → sending → sent` (or a failure phase) — instead of waiting on one opaque response.
-- HTTP status is always `200` once streaming starts; success/failure is carried in the final event's `phase` field. Input validation and the send-cooldown check (below) still fail fast with a normal 4xx JSON response before any streaming begins.
-- **Send pacing is enforced server-side** (as of v1.1.0): `api/send-outreach.js` tracks the timestamp of the last successful send and rejects an early request with `429` + `retryAfterMs`, before any Groq/Gmail call is made. Configurable via `POST_SEND_COOLDOWN_MS` (default 45s). This lives in a plain in-memory variable scoped to whichever serverless instance is warm — strong for the common single-user case, not a hard cross-instance guarantee. See the code comment above `POST_SEND_COOLDOWN_MS` in `api/send-outreach.js` for the full explanation and what to swap in if you need a stronger guarantee (Vercel KV / Upstash with atomic read-and-set).
-- "Retry" just means resubmitting the same post text — there's no job id to retry against.
-- `vercel.json` sets `maxDuration: 60` on `api/send-outreach.js` since drafting + sending both have to complete inside one request.
+## 🗄️ Persistence Layer (`persistence/store.js`)
 
-## The Drafting Engine
-
-`services/cerebrasService.js` (named for historical reasons — the actual provider is Groq) builds the prompt from `config/profile.js`'s fact blocks, calls Groq's OpenAI-compatible API, and parses the structured response (concept, subject, body, optional `eligibilityFlag`). Role classification picks which fact block(s) — `techFacts`, `salesFacts`, `customerCareFacts` — the model is allowed to draw from, so a sales-role email doesn't read like a copy-pasted engineering pitch.
-
-If a post states an eligibility criterion tied to a protected characteristic that the candidate doesn't meet, the model is instructed to flag it (`eligibilityFlag`) rather than draft a work-around email. `services/draftSafety.js` treats that flag as an automatic rejection.
-
-## Rate Limiting Groq Calls
-
-`services/groqRateLimiter.js` gates outbound Groq calls with a sliding 60-second window over both requests and tokens (`GROQ_RPM_LIMIT`, `GROQ_TPM_LIMIT`). Reservations are made with a conservative worst-case token estimate before the call, then reconciled down to real usage from the response. Defaults match Groq's published Free plan limits for `openai/gpt-oss-20b`.
-
-## Email Sending
-
-`services/emailService.js` uses Nodemailer over Gmail SMTP, **intentionally unpooled** — a pooled connection can go stale after Gmail closes it server-side, and the next send just hangs on the dead socket until the send timeout kills it. Opening a fresh connection per send costs a little latency but is what's actually reliable here.
-
-## Frontend / Backend Compatibility
-
-`public/js/main.js` is served by both paths and branches on the response's `Content-Type`:
-
-- `application/x-ndjson` → Path B: stream progress; a `429` mid-stream means the cooldown hasn't cleared, handled with an automatic wait-and-retry.
-- Anything else → Path A: a single `202 { jobId, position, etaSeconds, ... }` response, then the frontend polls `GET /api/status/:jobId` every 3 seconds until the job reaches a terminal status.
-
-On Path A the submit button re-enables immediately after queuing (the server's own pacing handles spacing). Failed jobs retry via `POST /api/jobs/:jobId/retry` on Path A, or by resubmitting as a new job on Path B.
-
-See [API Reference](API-Reference) for the full endpoint list.
+To prevent JSON corruption during power loss or server restarts, state transitions are written using an atomic two-phase commit:
+1. Write entire serialized state to a temporary file (`queue-state.json.tmp`).
+2. Flush file descriptors to physical disk.
+3. Perform atomic filesystem rename (`fs.renameSync`) over the target file (`queue-state.json`).

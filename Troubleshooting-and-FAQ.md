@@ -1,51 +1,43 @@
-# Troubleshooting & FAQ
+# ❓ Troubleshooting & FAQ
 
-## "Every job fails at draft or send time"
+Comprehensive guide to diagnosing and fixing common operational issues.
 
-Check that `GROQ_API_KEY`, `EMAIL_USER`, and `EMAIL_APP_PASSWORD` are actually set. Startup only **warns** if they're missing, it doesn't crash — so the server looks like it's running fine right up until every real job fails. See [Environment Variables](Environment-Variables).
+---
 
-## "Gmail authentication is failing"
+## 📧 Email & SMTP Issues
 
-`EMAIL_APP_PASSWORD` must be a Gmail **App Password**, not your regular account password. Generate one at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) — this requires 2-Step Verification to be turned on for the account first.
+### Error: `Invalid login: 535-5.7.8 Username and Password not accepted`
+- **Cause**: Using your regular Gmail account password instead of a Google App Password.
+- **Fix**:
+  1. Go to your [Google Account Security Settings](https://myaccount.google.com/security).
+  2. Enable **2-Step Verification** if not already enabled.
+  3. Search for **App Passwords**.
+  4. Create a new App Password (name it "Job Outreach").
+  5. Copy the 16-character code into `GMAIL_APP_PASS` in your `.env`.
 
-## "SMTP connection times out / hangs on Render or Railway"
+### Emails are not sending, but no error is thrown
+- **Cause**: `DRY_RUN` is set to `true`.
+- **Fix**: Check `data/dry-run-drafts.json` to inspect generated drafts. Once you are satisfied with the drafts, set `DRY_RUN=false` in your `.env` and restart the server.
 
-Free-tier PaaS hosts frequently block or throttle outbound SMTP ports (465/587) by default. If this is happening, either upgrade to a tier that allows outbound SMTP, or switch to an HTTP-based email API (SendGrid, Brevo, Resend) — see [Deployment](Deployment#known-deployment-gotchas).
+---
 
-## "I got a 429 from `/api/send-outreach` on Vercel"
+## 🤖 Groq LLM Issues
 
-That's expected — as of v1.1.0, Path B enforces a minimum gap between sends server-side (default 45s, `POST_SEND_COOLDOWN_MS`). The response includes `retryAfterMs`; the frontend already waits and retries automatically. If you're calling the endpoint directly (curl/script), you need to handle the `429` yourself — see [API Reference](API-Reference#429--send-cooldown-not-elapsed).
+### Error: `429 Rate Limit Exceeded`
+- **Cause**: Exceeded Groq's RPM or TPM quota.
+- **Fix**: Lower `GROQ_RPM_LIMIT` and `GROQ_TPM_LIMIT` in `.env`, or switch to a higher-capacity model like `llama-3.3-70b-versatile` or `openai/gpt-oss-20b`.
 
-## "The draft got rejected — nothing sent"
+### Error: `Safety gate rejected draft: Contains placeholders`
+- **Cause**: The LLM could not determine the company name or role from the pasted post and left a bracketed token like `[Company Name]`.
+- **Fix**: Provide a cleaner or slightly more detailed snippet of the LinkedIn post including the company name, or pass the company name explicitly in the post text.
 
-That's the safety gate doing its job (`services/draftSafety.js`). A draft is rejected if it's empty, missing a subject, suspiciously short, contains leftover placeholder text like `[Company]`, or the post stated an eligibility requirement (tied to a protected characteristic) that your `profile.json` doesn't meet — in the last case, the tool deliberately skips the post rather than drafting a work-around email. Check the job's `error` field for the specific reason.
+---
 
-## "The email doesn't sound like me" / "I want to review before it sends"
+## 💬 WhatsApp Microservice Issues
 
-There is **no human review step by design** — the safety gate catches structural problems (empty, too short, placeholders), not tone. Run with `DRY_RUN=1` first and read through your first 10–20 drafts in `data/drafts.json` before turning it off. See [Getting Started](Getting-Started#6-turn-on-dry-run-mode-for-your-first-pass).
+### QR Code will not scan or times out
+- **Fix**: Refresh the `/whatsapp/qr` page to generate a fresh QR token, or delete the `whatsapp-service/session/` directory and restart the microservice.
 
-## "Recipient email wasn't auto-detected"
-
-The extractor (`services/emailExtractor.js`) handles plain (`hr@acme.com`), de-obfuscated (`hr [at] acme [dot] com`, `hr(at)acme(dot)com`), and spaced-out (`hr @ acme . com`) forms. If the post doesn't contain a matching pattern, type the recipient in manually — a manually entered address always wins over auto-detection anyway.
-
-## "Groq requests are getting rate-limited (429 from Groq itself)"
-
-Check `GROQ_RPM_LIMIT` / `GROQ_TPM_LIMIT` actually match your Groq account's real limits for the model you're using — check [console.groq.com/settings/limits](https://console.groq.com/settings/limits). The built-in defaults match the Free plan's `openai/gpt-oss-20b` limits; a different model or paid tier will have different numbers.
-
-## "I forked this for someone else and it's still sending as the original candidate"
-
-All identity resolution goes through `config/profile.js` (priority: `profile.json` → per-field env vars → built-in defaults). Update `profile.json` (or set `CANDIDATE_NAME` and friends) rather than hardcoding a name anywhere else — see [Getting Started](Getting-Started#4-set-up-your-profile).
-
-## "Is my profile/resume data safe in this repo?"
-
-`profile.json`, `resume/*.pdf`, and `.env` are gitignored as of v1.1.0. If your clone predates that fix, check whether they were ever committed:
-
-```bash
-git log --all --full-history -- profile.json resume/resume.pdf .env
-```
-
-If they show up, scrub history (`git filter-repo` or BFG) and rotate any leaked credentials before treating the repo as safe to make public. See [Deployment](Deployment#before-you-deploy-either-path-check-your-git-history).
-
-## Where do I track applications separately from the tool's own queue?
-
-`Job_Application_Tracker.xlsx` in the repo root — a standalone spreadsheet for logging company, role, recruiter contact, post/JD link, date applied, status, and follow-up date. It's independent of the tool's in-memory/queue tracking. Row 2 is a greyed-out example; the Summary tab totals things automatically.
+### Error: `Protocol error: Connection closed`
+- **Cause**: Phone was unlinked from WhatsApp settings or battery-saver disconnected WhatsApp Web.
+- **Fix**: Verify your mobile phone has an active internet connection and re-link the device if prompted.

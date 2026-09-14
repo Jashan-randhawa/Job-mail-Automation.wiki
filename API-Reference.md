@@ -1,78 +1,143 @@
-# API Reference
+# 🔌 API Reference
 
-## Path A (`server.js`)
+Detailed technical documentation for all HTTP endpoints across the main server and the WhatsApp microservice.
 
-| Endpoint | Description |
-|---|---|
-| `POST /api/send-outreach` | Queues a new job. Returns `202` with `jobId`, `position`, and `etaSeconds`. |
-| `POST /api/jobs/:jobId/retry` | Re-queues a failed/rejected job at the back of the queue, preserving `retryCount`. |
-| `GET /api/status/:jobId` | Detailed status for one job — lifecycle timestamps, phase, queue position/ETA, event history. |
-| `GET /api/jobs` | Current worker state, batch summary, and a list of recent jobs. |
+---
 
-### `POST /api/send-outreach` request body
+## 🚀 Main Application API
 
+Base URL: `http://localhost:3000`
+
+### 1. Submit Outreach Job
+Initiates an outreach workflow. On Path A, queues the job and returns a job ID. On Path B (Vercel), streams NDJSON status events.
+
+- **Endpoint**: `POST /api/send-outreach`
+- **Content-Type**: `application/json`
+
+#### Request Body
 ```json
 {
-  "postText": "We are hiring a backend engineer. Send your resume to hr@acme.com to apply.",
-  "recipientEmail": ""
-}
-```
-
-`recipientEmail` is optional — if blank or invalid, the server falls back to auto-detecting an address from `postText`.
-
-### `POST /api/send-outreach` response (202)
-
-```json
-{
-  "jobId": "…",
-  "status": "queued",
-  "position": 1,
-  "etaSeconds": 30,
+  "postText": "Hiring Full Stack Engineer at Acme! Send CV to hr@acme.com or reach out on WhatsApp +919876543210",
+  "channel": "both",
   "recipientEmail": "hr@acme.com",
-  "emailAutoDetected": true
+  "recipientPhone": "+919876543210"
 }
 ```
 
-## Path B (`api/send-outreach.js`, Vercel)
+| Field | Type | Required | Description |
+|---|---|:---:|---|
+| `postText` | String | Yes | Raw text from LinkedIn post or hiring announcement |
+| `channel` | String | No | Target channel: `"email"`, `"whatsapp"`, or `"both"` (default: `"email"`) |
+| `recipientEmail` | String | No | Manual override for target email address |
+| `recipientPhone` | String | No | Manual override for target WhatsApp phone number |
 
-| Endpoint | Description |
-|---|---|
-| `POST /api/send-outreach` | Drafts and sends synchronously. `200` with a newline-delimited JSON stream of phase events. `429` if the send cooldown hasn't cleared yet (see below). Input validation errors return a normal `4xx` JSON response before streaming starts. |
-
-### Streamed phases (in order)
-
-`queued → drafting → drafted → sending →` one of: `sent`, `draft_failed`, `rejected`, `send_failed`, `send_unknown`
-
-Each line is a complete JSON object, e.g.:
-
-```json
-{"jobId":"…","phase":"drafting","message":"Asking the LLM to read the post and draft an email."}
-{"jobId":"…","phase":"drafted","concept":"Backend engineer role at Acme","subject":"Application for Backend Engineer","message":"Draft passed the safety check."}
-{"jobId":"…","phase":"sent","recipientEmail":"hr@acme.com","emailAutoDetected":true,"concept":"…","subject":"…","message":"Email sent."}
-```
-
-### `429` — send cooldown not elapsed
-
-*(as of v1.1.0)*
-
+#### Path A Response (`202 Accepted`)
 ```json
 {
-  "error": "Pacing sends to avoid looking automated — try again in 23s.",
-  "retryAfterMs": 23000
+  "success": true,
+  "jobId": "job_1726300000000_abc123",
+  "status": "queued",
+  "message": "Outreach job queued successfully"
 }
 ```
 
-A `Retry-After` header (seconds) is also set. `public/js/main.js` handles this automatically: it waits the exact amount and resends, so this is invisible during normal use through the UI. It only surfaces directly if you're calling the endpoint yourself (curl, Postman, a script).
+---
 
-### `400` — validation error
+### 2. Check Job Status (Path A)
+Polls the execution state of an asynchronous job in the persistent queue.
 
+- **Endpoint**: `GET /api/status/:jobId`
+- **Response (`200 OK`)**:
 ```json
-{ "error": "Enter a valid recipient email, or paste a post that includes one." }
+{
+  "jobId": "job_1726300000000_abc123",
+  "status": "sent",
+  "channel": "both",
+  "recipientEmail": "hr@acme.com",
+  "recipientPhone": "+919876543210",
+  "subject": "Full Stack Engineer Application — Jashanpreet Singh",
+  "createdAt": "2026-09-14T12:00:00.000Z",
+  "sentAt": "2026-09-14T12:01:15.000Z"
+}
 ```
 
-Returned when `postText` is empty, or no valid email is provided and none can be auto-detected from the post.
+---
 
-## Notes
+### 3. Inspect Active Queue (Path A)
+Returns high-level statistics and pending items in the queue.
 
-- The two paths are **not interchangeable** — the frontend detects which one it's talking to via response `Content-Type` (see [Architecture](Architecture#frontend--backend-compatibility)).
-- Neither path has authentication built in. If you expose either publicly, put your own auth/rate-limiting in front of it (e.g. a reverse-proxy basic-auth, or a Vercel Edge Middleware check) — this tool assumes a single trusted user.
+- **Endpoint**: `GET /api/queue`
+- **Response (`200 OK`)**:
+```json
+{
+  "total": 5,
+  "queued": 2,
+  "processing": 1,
+  "completed": 2,
+  "isPaused": false
+}
+```
+
+---
+
+## 💬 WhatsApp Microservice API
+
+Base URL: `http://localhost:3001` (or configured microservice port)
+
+### 1. Retrieve QR Code for Pairing
+Returns the active pairing QR code to establish a WhatsApp session.
+
+- **Endpoint**: `GET /whatsapp/qr`
+- **Headers**: `x-api-key: your_api_key`
+- **Response (`200 OK`)**:
+```json
+{
+  "success": true,
+  "status": "qr_ready",
+  "qr": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA...",
+  "message": "Scan with WhatsApp > Linked Devices"
+}
+```
+
+---
+
+### 2. Session Status
+Checks whether the WhatsApp microservice is authenticated and ready to send messages.
+
+- **Endpoint**: `GET /whatsapp/status`
+- **Response (`200 OK`)**:
+```json
+{
+  "connected": true,
+  "phoneNumber": "919876543210",
+  "totalSent": 18,
+  "uptime": 3600
+}
+```
+
+---
+
+### 3. Send On-Demand Outreach Message
+Transmits a direct message and attaches the candidate's PDF resume.
+
+- **Endpoint**: `POST /whatsapp/send`
+- **Headers**: `x-api-key: your_api_key`, `Content-Type: application/json`
+
+#### Request Body
+```json
+{
+  "phone": "+919876543210",
+  "message": "Hi, I noticed your post regarding the Engineering position at Acme. I have attached my resume for your consideration.",
+  "attachResume": true
+}
+```
+
+#### Response (`200 OK`)
+```json
+{
+  "success": true,
+  "phone": "919876543210@s.whatsapp.net",
+  "messageId": "BAE59F2309A4",
+  "sentAt": "2026-09-14T12:00:00.000Z"
+}
+```
