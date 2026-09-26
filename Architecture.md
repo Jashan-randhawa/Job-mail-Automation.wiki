@@ -1,12 +1,12 @@
 # 🏗️ System Architecture
 
-Job Mail & WhatsApp Automation is engineered with a modular, dual-runtime architecture.
+Job Mail & WhatsApp Automation is engineered with a modular, dual-runtime architecture supporting both persistent server orchestration (Path A) and serverless streaming edge execution (Path B), complemented by a dedicated WebSocket microservice for WhatsApp messaging.
 
 ---
 
 ## ⚖️ Dual Runtime Model
 
-The application can execute in two distinct operational modes:
+The core outreach engine can execute across two distinct architectural runtimes:
 
 ```
                           +------------------------------------------+
@@ -28,48 +28,122 @@ The application can execute in two distinct operational modes:
                   | - Atomic JSON Store   |     | - Real-time NDJSON Stream|
                   | - Batching & Jitter   |     | - Warm Instance Cooldown|
                   | - Pollable Job State  |     | - Auto-terminating      |
+                  | - CLI Executable      |     | - Client-side Analytics |
                   +-----------------------+     +-------------------------+
 ```
 
 ### Path A: Express Persistent Server (`server.js`)
-- **Queue State Machine**: Incoming requests enter an in-memory job queue with states: `queued` $	o$ `drafting` $	o$ `drafted` $	o$ `sending` $	o$ `sent` / `failed`.
-- **Atomic Persistence**: Queue state is atomically committed to disk via temporary file creation and POSIX rename in `persistence/store.js`. If the server crashes or restarts, pending jobs resume automatically.
-- **Human-like Pacing**: Processes dispatches in batches of `BATCH_SIZE` separated by `BATCH_DELAY_MS`, with randomized inter-message jitter (`MIN_ITEM_DELAY_MS` to `MAX_ITEM_DELAY_MS`).
+- **Queue State Machine**: Incoming requests enter an in-memory job queue with lifecycle states:  
+  `queued` → `processing` → `drafting` → `waiting` → `sending` → `sent` (with terminal failures: `rejected`, `draft_failed`, `send_failed`, `send_unknown`).
+- **Atomic Persistence**: Queue state is committed atomically to disk via temporary file creation and POSIX rename in `persistence/store.js` (`queue-state.json.tmp` → `queue-state.json`). If the server restarts unexpectedly, pending jobs resume automatically without corruption.
+- **Human-like Pacing**: Dispatches in batches of `BATCH_SIZE` (default 3) separated by `BATCH_DELAY_MS` (default 45 min), with randomized inter-message jitter (`MIN_SEND_INTERVAL_MS` of 45s + `SEND_JITTER_MAX_MS` of 20s).
+- **Executable CLI & Package**: Provides `bin: { "job-mail-automation": "server.js" }` and exports modular sub-paths (`./services/*`, `./persistence/*`, `./config/*`) for programmatic embedding.
 
 ### Path B: Serverless Vercel Function (`api/send-outreach.js`)
-- **Stateless Execution**: Runs as an ephemeral serverless function.
-- **NDJSON Streaming**: Streams live status events (`{"step":"extracting"}`, `{"step":"drafting"}`, etc.) over HTTP chunked transfer encoding directly to the web dashboard.
-- **Instance Cooldown**: Enforces `POST_SEND_COOLDOWN_MS` to prevent burst abuse on warm serverless instances.
+- **Stateless Execution**: Operates as an ephemeral serverless function with a 60-second execution window.
+- **NDJSON Streaming**: Streams live status events (`{"phase":"queued"}`, `{"phase":"drafting"}`, `{"phase":"sending"}`, `{"phase":"sent"}`) over standard HTTP chunked transfer encoding directly to the web dashboard.
+- **Server-Side Cooldown**: Tracks `lastSendAt` at the worker instance level to enforce `POST_SEND_COOLDOWN_MS` (default 45s). Prevents rate limit abuse even if users refresh the page, open multiple tabs, or call the API directly via curl.
 
 ---
 
-## 🔍 Core Pipeline Subsystems
+## 🐳 Multi-Container Architecture (Docker & GHCR)
+
+To run the complete system reliably across diverse environments, both the main backend and WhatsApp services are containerized and published as OCI-compliant images on GitHub Container Registry (GHCR):
+
+```mermaid
+flowchart LR
+    Client["Browser / API Client"] -->|Port 3000| Backend["Backend Container<br/>(ghcr.io/.../job-mail-automation)"]
+    
+    subgraph Compose["Docker Compose Network Bridge"]
+        Backend -->|Internal HTTP :4000<br/>WHATSAPP_SERVICE_URL| WAService["WhatsApp Container<br/>(ghcr.io/.../whatsapp-service)"]
+    end
+
+    WAService -->|WebSocket TLS| WANetwork[("WhatsApp Web Protocol")]
+    Backend -->|SMTP Port 587/465| Gmail[("Gmail SMTP Server")]
+
+    subgraph Volumes["Host Persistent Volume Mounts"]
+        DataVol[("./data -> /app/data")] -.-> Backend
+        ResumeVol[("./resume -> /app/resume")] -.-> Backend
+        ResumeVol -.-> WAService
+        WASessionVol[("./whatsapp-service/data -> /app/data")] -.-> WAService
+    end
+```
+
+### Components:
+1. **`job-mail-backend`**: Exposes port `3000`, mounts `./data` for queue persistence and `./resume` for PDF attachments.
+2. **`job-mail-whatsapp`**: Exposes port `4000`, mounts `./whatsapp-service/data` for Baileys session keys and `./resume` for PDF attachment distribution.
+3. **Internal Bridge Network**: Automatically connects the backend to the WhatsApp microservice via DNS name `http://whatsapp-service:4000`.
+
+---
+
+## 🔍 Core Intelligence & Processing Pipeline
+
+```mermaid
+flowchart TD
+    Post["Raw Hiring Post Text"] --> Extractor["1. Contact Extractor (emailExtractor.js)"]
+    Extractor -->|Extracted Email/Phone| Limiter["2. Groq Rate Limiter (groqRateLimiter.js)"]
+    Profile[("Candidate Facts (profile.json)")] --> Classifier
+    Limiter --> Classifier["3. Classifier & Prompt Engine (cerebrasService.js)"]
+    Classifier --> LLM["Groq LLM (openai/gpt-oss-20b)"]
+    
+    subgraph RetryLoop["Resilient Generation Loop"]
+        LLM -->|Schema Error (400) / Rate Limit (429) / 5xx| Retry{"Attempts < GROQ_DRAFT_MAX_ATTEMPTS?"}
+        Retry -->|Yes| JitterBackoff["Exponential Jitter Backoff"]
+        JitterBackoff --> LLM
+        Retry -->|No| FailDraft["draft_failed"]
+    end
+
+    LLM -->|Valid JSON Output| SafetyGate["4. Pre-Send Safety Gate (draftSafety.js)"]
+    
+    SafetyGate -->|Rejected| Abort["Rejection Logged"]
+    SafetyGate -->|Approved| Dispatcher{"5. Delivery Dispatcher"}
+    
+    Dispatcher -->|Email| EmailService["Email Dispatcher (emailService.js)"]
+    Dispatcher -->|WhatsApp| WAServiceClient["WhatsApp Service Client (whatsappService.js)"]
+```
 
 ### 1. Contact Extraction (`services/emailExtractor.js`)
-Ingests arbitrary raw text from job boards and executes multi-pattern regex extraction:
-- Standard email pattern matching.
+Ingests arbitrary raw text from job posts and performs multi-pattern regex extraction:
+- Standard RFC 5322 email matching.
 - Obfuscated syntax decoding: `name [at] domain [dot] com`, `name (at) domain . com`.
-- Whitespace collapsed token extraction.
+- Spaced token reconciliation: `name @ domain . com`.
 - International E.164 phone number extraction for WhatsApp channels.
 
-### 2. Intelligence & Drafting Engine (`services/cerebrasService.js`)
-- Queries Groq LLM API with customized prompt constraints.
-- Categorizes the position into one of 4 domain verticals: **Technical**, **Sales & Business Development**, **Customer Support**, or **General Hybrid**.
-- Injects verified facts from candidate `profile.json` matching that domain.
-- Generates subject line, personalized hook, metric-backed proof paragraph, logistics availability, and call to action.
+### 2. Resilient Drafting Engine (`services/cerebrasService.js`)
+- **Domain Verticals**: Classifies the position into **Technical**, **Sales & Business Development**, **Customer Support**, or **General Hybrid**.
+- **Dynamic Fact Mapping**: Resolves relevant candidate bullet points matching the classified domain from `profile.json`.
+- **Fault-Tolerant Retry Loop**: Automatically recovers from Groq JSON schema validation rejections (HTTP 400), rate limits (429), server errors (5xx), and missing subject/body up to `GROQ_DRAFT_MAX_ATTEMPTS` (default 3) with randomized exponential backoff.
 
 ### 3. Pre-Send Safety Gate (`services/draftSafety.js`)
-Every draft must pass 4 verification tests before any outbound socket handshake:
-1. **Placeholder Rejection**: Detects un-interpolated brackets like `[Company]`, `[Hiring Manager]`, `[Role]`.
-2. **Length Boundaries**: Verifies body length is between 250 and 2,500 characters.
-3. **Subject Validation**: Ensures subject line is present and under 120 characters.
-4. **Eligibility Guardrails**: Checks if the job post requires non-negotiable citizenship, clearance, or local certifications not present in the candidate profile.
+Every generated draft must satisfy 4 safety assertions before initiating any outbound network socket:
+1. **Placeholder Rejection**: Intercepts un-interpolated template brackets (`/[[^]]{1,40}]/`), such as `[Company]`, `[Hiring Manager]`, or `[Role]`.
+2. **Eligibility Guardrails**: Checks whether the job post demands non-negotiable requirements (e.g., local security clearances or specific certifications) that the candidate profile does not possess.
+3. **Length Boundaries**: Verifies body length is valid (minimum 50 characters, typically 250–2,500 characters).
+4. **Subject Integrity**: Ensures the subject line is non-empty and formatted appropriately.
+
+### 4. Email Dispatcher (`services/emailService.js`)
+- **Unpooled Nodemailer Transports**: Configured with `pool: false` to ensure a fresh, clean TLS handshake on every outbound email, eliminating stale connection socket drops on Gmail SMTP.
+- **Resume Attachment**: Resolves candidate resume from `RESUME_PATH` and delivers it as an authentic PDF MIME attachment.
+- **Dry-Run Logging**: Appends candidate outreach drafts to `DRY_RUN_LOG_PATH` (`data/drafts.json`) when `DRY_RUN=1`.
+
+### 5. WhatsApp Client & Microservice (`whatsappService.js` & `whatsapp-service/`)
+- Talks to the Baileys microservice via HTTP (`WHATSAPP_SERVICE_URL`) using an `x-api-key` header.
+- Automatically handles timeout management (`WHATSAPP_API_TIMEOUT_MS`) and status polling.
 
 ---
 
 ## 🗄️ Persistence Layer (`persistence/store.js`)
 
-To prevent JSON corruption during power loss or server restarts, state transitions are written using an atomic two-phase commit:
-1. Write entire serialized state to a temporary file (`queue-state.json.tmp`).
-2. Flush file descriptors to physical disk.
-3. Perform atomic filesystem rename (`fs.renameSync`) over the target file (`queue-state.json`).
+To prevent JSON corruption during power loss or server restarts, state transitions are written using an atomic two-phase write pattern:
+1. Write the full serialized state to a temporary file (`queue-state.json.tmp`).
+2. Flush file descriptors to physical storage.
+3. Perform atomic filesystem rename (`fs.renameSync` / `fsp.rename`) over the target file (`queue-state.json`).
+4. On startup, orphaned jobs in transient states (`processing`, `drafting`, `sending`) are cleanly detected and restored to retryable or terminal states.
+
+---
+
+## 📈 Client Telemetry & Analytics
+
+The public frontend (`public/index.html` and `public/js/`) incorporates:
+- **`@vercel/analytics`**: Real-time page view and interaction event logging.
+- **`@vercel/speed-insights`**: Core Web Vitals performance tracking (FCP, LCP, CLS, FID) to ensure responsive dashboard operation.
