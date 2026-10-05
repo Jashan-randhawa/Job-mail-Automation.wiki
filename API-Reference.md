@@ -255,3 +255,147 @@ Liveness endpoint for container orchestrators (Docker, Kubernetes, Render).
   "ok": true
 }
 ```
+
+---
+
+## 🛡️ Admin Observability & Recovery API
+
+Base URL: `http://localhost:3000`  
+Authentication: `Authorization: Bearer <ADMIN_TOKEN>` (or query `?token=...`, or cookie `admin_token=...`) if `ADMIN_TOKEN` is configured.
+
+### 1. Overview & Diagnostics
+Aggregates queue metrics, service health, invariant integrity checks, stuck job detections, and repeated failure alerts.
+
+- **Endpoint**: `GET /api/admin/overview`
+- **Response (`200 OK`)**:
+```json
+{
+  "adminAuthProtected": true,
+  "system": {
+    "nodeVersion": "v24.11.1",
+    "uptimeSeconds": 3600,
+    "processStartedAt": "2026-10-05T12:00:00.000Z",
+    "memory": { "rssMb": 65, "heapUsedMb": 32 }
+  },
+  "worker": {
+    "status": "idle",
+    "activeJobId": null,
+    "lastHeartbeat": "2026-10-05T13:00:00.000Z"
+  },
+  "services": {
+    "groq": { "status": "healthy", "model": "openai/gpt-oss-20b" },
+    "email": { "status": "healthy", "user": "u***@gmail.com" },
+    "whatsapp": { "status": "configured", "url": "http://localhost:4000" }
+  },
+  "diagnostics": {
+    "invariants": {
+      "healthy": true,
+      "corruptCount": 0,
+      "details": []
+    },
+    "stuckJobs": [],
+    "repeatedFailures": { "detected": false, "failures": [] }
+  },
+  "queue": [
+    {
+      "id": "e3f81e3a-965a-4b9b-86d3-2fcf3e680a11",
+      "status": "queued",
+      "recipientEmailMasked": "h***@acme.com",
+      "batchId": "batch-1",
+      "createdAt": "2026-10-05T13:00:00.000Z"
+    }
+  ],
+  "history": [],
+  "adminActions": []
+}
+```
+
+---
+
+### 2. Job Detail On-Demand
+Retrieves complete, un-truncated draft content, candidate prompt excerpt, state timeline, and resolution metadata for a specific job.
+
+- **Endpoint**: `GET /api/admin/jobs/:id`
+- **Response (`200 OK`)**:
+```json
+{
+  "id": "e3f81e3a-965a-4b9b-86d3-2fcf3e680a11",
+  "status": "send_unknown",
+  "failureClass": "unknown-send",
+  "channel": "email",
+  "recipientEmailMasked": "h***@acme.com",
+  "recipientEmail": "hr@acme.com",
+  "concept": { "roleType": "tech" },
+  "draft": {
+    "subject": "Application: Senior Backend Engineer",
+    "body": "Hi Acme Hiring Team,\n\nI noticed your opening for..."
+  },
+  "resolution": null,
+  "stateEnteredAt": "2026-10-05T13:05:00.000Z",
+  "createdAt": "2026-10-05T13:00:00.000Z"
+}
+```
+
+---
+
+### 3. Resolve Ambiguous Job (`send_unknown`)
+Resolves an ambiguous send job into either `sent-confirmed` (marked delivered) or `requeue` (re-enqueued). Requires an explanatory audit note.
+
+- **Endpoint**: `POST /api/admin/jobs/:id/resolve`
+- **Content-Type**: `application/json`
+- **Request Payload**:
+```json
+{
+  "resolution": "sent-confirmed",
+  "note": "Verified in Gmail Sent folder at 13:10"
+}
+```
+*Allowed resolutions: `"sent-confirmed"` or `"requeue"`.*
+
+- **Response (`200 OK`)**:
+```json
+{
+  "success": true,
+  "jobId": "e3f81e3a-965a-4b9b-86d3-2fcf3e680a11",
+  "status": "sent-confirmed",
+  "message": "Job resolved as sent-confirmed: Verified in Gmail Sent folder at 13:10"
+}
+```
+
+---
+
+### 4. Test Email Connection
+Performs a live SMTP handshake and authentication probe against Gmail via `transporter.verify()`.
+
+- **Endpoint**: `POST /api/admin/services/email/test`
+- **Response (`200 OK`)**:
+```json
+{
+  "ok": true,
+  "latencyMs": 340,
+  "message": "SMTP connection established and verified successfully"
+}
+```
+*If connection fails, returns `{ "ok": false, "error": "<sanitized error message>" }` without leaking SMTP credentials.*
+
+---
+
+### 5. System Events Log
+Fetches operational milestones from the 500-entry in-memory ring buffer.
+
+- **Endpoint**: `GET /api/admin/events`
+- **Response (`200 OK`)**:
+```json
+{
+  "events": [
+    {
+      "id": "evt-1727330000000-1",
+      "type": "worker_start",
+      "message": "Worker started with 3 queued job(s)",
+      "metadata": { "queued": 3 },
+      "timestamp": "2026-10-05T13:00:00.000Z"
+    }
+  ],
+  "total": 1
+}
+```

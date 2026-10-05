@@ -8,6 +8,7 @@
 - **[[WhatsApp Integration]]**
 - **[[Deployment]]**
 - **[[Safety & Anti-Ban]]**
+- **[[Admin Portal]]**
 - **[[Troubleshooting & FAQ]]**
 - **[[Changelog]]**
 

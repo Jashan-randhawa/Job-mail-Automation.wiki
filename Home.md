@@ -32,8 +32,9 @@ Welcome to the official developer documentation and architecture wiki for **Job 
 | 💬 **[[WhatsApp Integration]]** | Baileys WhatsApp microservice, QR pairing, session persistence, and PDF resume transmission |
 | 🌐 **[[Deployment]]** | Production deployment strategies for Docker Compose, GHCR containers, Render, Railway, Fly.io, and Vercel |
 | 🛡️ **[[Safety & Anti-Ban]]** | Pre-send safety gate, placeholder interception, Groq rate limiting with retry jitter, and deliverability safeguards |
+| 🛡️ **[[Admin Portal]]** | Operational dashboard, queue invariants, stuck job detection, safe recovery workflows, and SMTP probes |
 | ❓ **[[Troubleshooting & FAQ]]** | Step-by-step diagnostic solutions for SMTP, Groq, Baileys, Docker, and cooldown edge cases |
-| 📜 **[[Changelog]]** | Release history, architectural evolutions, and feature progression through v1.4.1 |
+| 📜 **[[Changelog]]** | Release history, architectural evolutions, and feature progression through v1.5.0 |
 
 ---
 

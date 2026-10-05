@@ -2,9 +2,42 @@
 
 All notable changes, release versions, and architectural milestones for **Job Mail & WhatsApp Automation**.
 
+## v1.5.0 — Enterprise Admin Portal & Operational Observability
+
+### Added
+- **Dedicated Admin Control Plane (`/admin`)**:
+  - Independent portal shell with 5 dedicated operational views: Live Queue, Diagnostics, Recovery, Services, and System Events.
+  - Route authentication with `ADMIN_TOKEN` supporting Bearer header, URL query, and cookie auth.
+  - Security warning banner when `ADMIN_TOKEN` is unset.
+  - Failed login rate-limiting with progressive backoff and HTTP 429 lockouts.
+  - Privacy protections: automatic secrets sanitization (`●●●●●●●●`) and recipient email masking (`j***@example.com`).
+- **Real-Time Queue Diagnostics & Invariant Integrity**:
+  - Structured queue invariant checker detecting orphan jobs, queue mismatches, timestamp voids, and batch disassociations.
+  - Stuck job detector comparing elapsed time against `stateEnteredAt` thresholds for drafting, waiting, sending, and processing phases.
+  - Worker lifecycle transparency distinguishing `idle`, `working`, and `stalled` states.
+  - Process uptime tracking with recent restart (<5 min) detection banner.
+- **Ambiguous Send Recovery & Audit Log**:
+  - Grouped failure classification (`draft`, `rejected`, `send`, `unknown-send`) with filter chips.
+  - Persistent diagnostic banner for repeated failure detection ($\ge 3$ consecutive failures of same class).
+  - Safe, non-destructive "Check Inbox" workflow for ambiguous `send_unknown` jobs with `sent-confirmed` (marked delivered) and `queued` (re-enqueued) resolution paths.
+  - Mandatory operator audit note on resolution and 200-entry in-memory `adminActions` audit log.
+- **External Dependency Probes & Telemetry**:
+  - Standardized health status matrix (`healthy`, `configured`, `degraded`, `offline`) across Groq, Gmail, and WhatsApp.
+  - Interactive SMTP probe endpoint (`POST /api/admin/services/email/test`) executing live `transporter.verify()`.
+  - 500-entry `systemEvents` ring buffer capturing worker lifecycles, auth blocks, and stale sweeps.
+- **Memory Retention & Client Hardening**:
+  - Bounded retention limits (`JOB_RETENTION_LIMIT=1000`, `BATCH_RETENTION_LIMIT=500`) with terminal-only pruning strictly protecting active/queued jobs.
+  - Lazy-loaded full job detail inspection endpoint (`GET /api/admin/jobs/:id`).
+  - Exponential backoff polling (3s base, 30s cap) with tab visibility auto-pause/resume.
+  - Accessibility enhancements with 2px visible focus rings and ARIA live region announcements.
+- **Automated Verification**:
+  - Added 7 dedicated admin test suites with 27 subtests covering all 16 operational statements (A-01 through A-16).
+  - Total test coverage across project increased to 106 passing tests.
+  - Cross-platform test runner configuration via `test/setup.js`.
+
 ---
 
-## v1.4.1 (Current Release)
+## v1.4.1
 
 ### Added & Fixed
 - **OCI Image Specification Labels**: Added Open Container Initiative (OCI) image source labels (`org.opencontainers.image.source` and `org.opencontainers.image.description`) in both the root `Dockerfile`, `whatsapp-service/Dockerfile`, and `.github/workflows/docker-publish.yml`. This links packages published on GitHub Container Registry (GHCR) directly to the parent GitHub repository.

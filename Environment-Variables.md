@@ -13,6 +13,7 @@ Configured in root `.env` or container environment:
 | `PORT` | Number | `3000` | Local HTTP port for the main Express server and web dashboard |
 | `NODE_ENV` | String | `development` | Application runtime mode (`development`, `production`, `test`) |
 | `CLIENT_URL` | String | `http://localhost:3000` | Allowed CORS origin for API requests |
+| `ADMIN_TOKEN` | String | *Empty / Unset* | Bearer token secret to authenticate Admin Portal (`/admin`) and `/api/admin/*` endpoints. If unset, portal displays an UNPROTECTED security warning banner |
 | `RESUME_PATH` | String | `./resume/resume.pdf` | Path to candidate PDF resume attached to outgoing emails and WhatsApp |
 | `PROFILE_PATH` | String | `./profile.json` | Path to candidate JSON profile file containing personal facts |
 
@@ -58,8 +59,8 @@ Configured in root `.env` or container environment:
 | `SEND_TIMEOUT_MS` | Number | `30000` | Timeout threshold for SMTP send before flagging as stalled |
 | `JOB_PROCESSING_TIMEOUT_MS` | Number | `120000` | Overall timeout for active job processing |
 | `STALE_SWEEP_INTERVAL_MS` | Number | `60000` | Periodic background interval to recover orphaned or stalled jobs |
-| `JOB_RETENTION_LIMIT` | Number | `200` | Maximum historical jobs kept in memory before eviction |
-| `BATCH_RETENTION_LIMIT` | Number | `50` | Maximum batch records retained in memory |
+| `JOB_RETENTION_LIMIT` | Number | `1000` | Maximum terminal historical jobs kept in memory before oldest-completed eviction (active & queued jobs protected) |
+| `BATCH_RETENTION_LIMIT` | Number | `500` | Maximum completed/empty batch records retained in memory |
 
 ---
 
